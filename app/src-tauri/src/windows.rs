@@ -223,7 +223,7 @@ impl WindowManager {
 
     pub fn hide(&self, kind: &str) {
         if let Some(w) = self.get(kind) {
-            let _ = w.hide();
+            hide_window(&w);
         }
         if kind != "main" {
             self.layout_children();
@@ -254,7 +254,7 @@ impl WindowManager {
         self.state.lock().unwrap().restore_set = Some(visible);
         for k in KINDS {
             if let Some(w) = self.get(k) {
-                let _ = w.hide();
+                hide_window(&w);
             }
         }
         self.emit_state();
@@ -340,7 +340,7 @@ impl WindowManager {
             .collect();
         for (k, _) in &visible {
             if let Some(w) = self.get(k) {
-                let _ = w.hide();
+                hide_window(&w);
             }
         }
         visible
@@ -512,12 +512,20 @@ impl WindowManager {
     }
 }
 
-/// Shows a window; in the background it is not activated. tao's show() activates a window on Windows (SW_SHOW)
-/// once it has been shown before, so a background show goes to Win32 directly; hide() still works after it,
-/// since tao always sends SW_HIDE.
+/// Shows a window; in the background it does not take focus.
+///
+/// Windows: tao's show() uses SW_SHOW once a window has been shown before, which activates it even with
+/// WS_EX_NOACTIVATE (tested), so a background show calls SW_SHOWNOACTIVATE itself. tao's VISIBLE flag then stays
+/// unset; hide_window() hides natively as well, so hiding never depends on that flag.
+/// macOS and Linux: show() makes the window key (makeKeyAndOrderFront) or presents it, so the window is made
+/// unfocusable for the show and focusable again right after; the calls run in order on the main thread.
 fn show_window(w: &WebviewWindow, background: bool) {
+    if !background {
+        let _ = w.show();
+        return;
+    }
     #[cfg(windows)]
-    if background {
+    {
         use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE}};
         if let Ok(h) = w.hwnd() {
             unsafe {
@@ -525,10 +533,30 @@ fn show_window(w: &WebviewWindow, background: bool) {
             }
             return;
         }
+        let _ = w.show();
     }
     #[cfg(not(windows))]
-    let _ = background;
+    show_without_focus(w);
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn show_without_focus(w: &WebviewWindow) {
+    let _ = w.set_focusable(false);
     let _ = w.show();
+    let _ = w.set_focusable(true);
+}
+
+/// Hides a window. On Windows also natively: after a background show tao still thinks the window is hidden, and
+/// its hide() sends SW_HIDE only when its own flag changes.
+fn hide_window(w: &WebviewWindow) {
+    let _ = w.hide();
+    #[cfg(windows)]
+    if let Ok(h) = w.hwnd() {
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{ShowWindow, SW_HIDE}};
+        unsafe {
+            let _ = ShowWindow(HWND(h.0), SW_HIDE);
+        }
+    }
 }
 
 #[cfg(test)]
