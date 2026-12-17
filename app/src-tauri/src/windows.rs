@@ -327,13 +327,18 @@ impl WindowManager {
         }
     }
 
-    /// Hides every window for a screen capture when they are not protected; returns how to bring them back.
-    pub fn hide_for_capture(&self) -> Vec<String> {
+    /// Hides every window for a screen capture when they are not protected; returns how to bring them back:
+    /// each window that was visible, and whether it had focus.
+    pub fn hide_for_capture(&self) -> Vec<(String, bool)> {
         if self.state.lock().unwrap().stealth {
             return vec![];
         }
-        let visible: Vec<String> = KINDS.iter().filter(|k| self.is_visible(k)).map(|k| k.to_string()).collect();
-        for k in &visible {
+        let visible: Vec<(String, bool)> = KINDS
+            .iter()
+            .filter(|k| self.is_visible(k))
+            .map(|k| (k.to_string(), self.get(k).and_then(|w| w.is_focused().ok()).unwrap_or(false)))
+            .collect();
+        for (k, _) in &visible {
             if let Some(w) = self.get(k) {
                 let _ = w.hide();
             }
@@ -341,10 +346,11 @@ impl WindowManager {
         visible
     }
 
-    pub fn restore_after_capture(&self, visible: Vec<String>) {
-        for k in visible {
+    /// Only the window that had focus gets it back: a capture started from the hover must leave the meeting app focused.
+    pub fn restore_after_capture(&self, visible: Vec<(String, bool)>) {
+        for (k, focused) in visible {
             if let Some(w) = self.get(&k) {
-                let _ = w.show();
+                show_window(&w, !focused);
             }
         }
     }
@@ -454,7 +460,7 @@ impl WindowManager {
             let (x, y) = self.position_for(kind);
             let _ = w.set_position(LogicalPosition::new(x, y));
         }
-        let _ = w.show();
+        show_window(&w, background);
         // The panel takes focus unless shown in the background; the toolbar never does (it must not take the
         // keyboard from the meeting app).
         if kind != "main" && !background {
@@ -504,6 +510,25 @@ impl WindowManager {
     fn emit_state(&self) {
         self.events.emit("state", &self.state());
     }
+}
+
+/// Shows a window; in the background it is not activated. tao's show() activates a window on Windows (SW_SHOW)
+/// once it has been shown before, so a background show goes to Win32 directly; hide() still works after it,
+/// since tao always sends SW_HIDE.
+fn show_window(w: &WebviewWindow, background: bool) {
+    #[cfg(windows)]
+    if background {
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE}};
+        if let Ok(h) = w.hwnd() {
+            unsafe {
+                let _ = ShowWindow(HWND(h.0), SW_SHOWNOACTIVATE);
+            }
+            return;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = background;
+    let _ = w.show();
 }
 
 #[cfg(test)]
