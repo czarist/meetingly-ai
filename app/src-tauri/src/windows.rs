@@ -52,8 +52,8 @@ struct State {
     panel_extra: f64,
     drag_origin: Option<(f64, f64)>,
     quitting: bool,
-    /// Windows whose page hasn't loaded yet, and whether a reveal waits for it (Electron's ready-to-show).
-    loading: std::collections::HashMap<String, bool>,
+    /// Windows whose page hasn't loaded yet, and the reveal waiting for it, if any: Some(background) (Electron's ready-to-show).
+    loading: std::collections::HashMap<String, Option<bool>>,
 }
 
 pub struct WindowManager {
@@ -186,7 +186,7 @@ impl WindowManager {
         let sp = spec("main");
         let a = self.work_area();
         match self.create("main", ((a.0 + (a.2 - sp.width) / 2.0).round(), a.1 + MAIN_TOP_MARGIN)) {
-            Ok(_) => self.reveal("main"),
+            Ok(_) => self.reveal("main", false),
             Err(e) => crate::error!("windows", "creating the toolbar failed: {e}"),
         }
     }
@@ -218,7 +218,7 @@ impl WindowManager {
                 crate::error!("windows", "creating {kind} failed: {e}");
             }
         }
-        self.reveal(kind);
+        self.reveal(kind, background);
     }
 
     pub fn hide(&self, kind: &str) {
@@ -395,7 +395,7 @@ impl WindowManager {
             .on_navigation(|url| is_app_url(url))
             .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny)
             .build()?;
-        self.state.lock().unwrap().loading.insert(kind.to_string(), false);
+        self.state.lock().unwrap().loading.insert(kind.to_string(), None);
         if kind == "main" {
             let app = self.app.clone();
             w.on_window_event(move |e| match e {
@@ -420,19 +420,23 @@ impl WindowManager {
     /// The window's page asked for something: it has loaded. A reveal that waited for it happens now.
     pub fn page_loaded(&self, kind: &str) {
         let waiting = self.state.lock().unwrap().loading.remove(kind);
-        if waiting == Some(true) {
-            self.reveal(kind);
+        if let Some(Some(background)) = waiting {
+            self.reveal(kind, background);
         }
     }
 
-    fn reveal(&self, kind: &str) {
+    /// A background reveal shows the window without taking focus (a hover capture leaves the meeting app focused).
+    fn reveal(&self, kind: &str, background: bool) {
         // Shown once its page has loaded (as Electron's ready-to-show): shown earlier, a new window could end up
         // hidden again by its own creation finishing after the show. At most 3 s of waiting.
         {
             let mut st = self.state.lock().unwrap();
             if let Some(waiting) = st.loading.get_mut(kind) {
-                if !*waiting {
-                    *waiting = true;
+                if let Some(bg) = waiting {
+                    // Two reveals wait for the same page: an explicit one wins, so the window still gets focus.
+                    *bg &= background;
+                } else {
+                    *waiting = Some(background);
                     let app = self.app.clone();
                     let k = kind.to_string();
                     std::thread::spawn(move || {
@@ -451,8 +455,9 @@ impl WindowManager {
             let _ = w.set_position(LogicalPosition::new(x, y));
         }
         let _ = w.show();
-        // The panel takes focus; the toolbar never does (it must not take the keyboard from the meeting app).
-        if kind != "main" {
+        // The panel takes focus unless shown in the background; the toolbar never does (it must not take the
+        // keyboard from the meeting app).
+        if kind != "main" && !background {
             let _ = w.set_focus();
         }
         if kind != "main" {

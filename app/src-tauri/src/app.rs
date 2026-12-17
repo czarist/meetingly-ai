@@ -590,7 +590,8 @@ impl App {
                 ok
             }
             "panel:show" => {
-                self.windows.show_panel(&s(0), false);
+                let background = arg(1).get("background").and_then(Value::as_bool).unwrap_or(false);
+                self.windows.show_panel(&s(0), background);
                 ok
             }
             "panel:toggle" => {
